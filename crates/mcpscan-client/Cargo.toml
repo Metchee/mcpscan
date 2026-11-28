@@ -1,0 +1,15 @@
+[package]
+name = "mcpscan-client"
+description = "Connects to MCP servers (stdio and Streamable HTTP) and collects their inventory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
