@@ -1,10 +1,17 @@
 //! MCP client for `mcpscan`.
 //!
-//! Planned for phase 1: connect to a server over stdio or Streamable HTTP
-//! (using the official `rmcp` SDK), run `initialize`, `tools/list`,
-//! `prompts/list` and `resources/list`, and turn the answers into a
-//! `mcpscan_core::ServerInventory`. It will also read client configuration
-//! files (Claude Desktop, Claude Code, Cursor, VS Code).
+//! - [`load_config`] reads MCP client configuration files (Claude Desktop,
+//!   Claude Code, Cursor, VS Code) into [`mcpscan_core::ServerConfig`]s
+//!   without starting anything.
+//! - [`collect`] connects to one server over stdio or Streamable HTTP and
+//!   returns everything it exposes as a [`mcpscan_core::ServerInventory`].
 //!
-//! Every response is treated as hostile input: sizes are bounded and parsing
-//! never panics.
+//! Every server response is treated as hostile input: connections time out,
+//! paginated lists are capped and nothing here panics on malformed data.
+
+mod collect;
+mod config;
+mod program;
+
+pub use collect::{CollectError, CollectOptions, collect};
+pub use config::{ConfigError, load_config, parse_config};

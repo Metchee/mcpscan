@@ -11,5 +11,8 @@ mod rule;
 
 pub use engine::Engine;
 pub use finding::{Element, Finding, Location, Severity};
-pub use model::{Prompt, Resource, ServerInventory, ServerSource, Tool};
+pub use model::{
+    Prompt, PromptArgument, Resource, ServerConfig, ServerInfo, ServerInventory, ServerSource,
+    Tool, ToolAnnotations,
+};
 pub use rule::Rule;

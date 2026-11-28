@@ -44,7 +44,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Element, Location, ServerSource, Severity};
+    use crate::{Element, Location, ServerConfig, ServerSource, Severity};
 
     /// Flags every server, with a fixed severity.
     struct AlwaysFlag {
@@ -71,7 +71,7 @@ mod tests {
                 severity: self.severity,
                 message: "flagged".into(),
                 location: Location {
-                    server: server.name.clone(),
+                    server: server.name().to_owned(),
                     element: Element::Server,
                 },
             }]
@@ -79,15 +79,14 @@ mod tests {
     }
 
     fn server(name: &str) -> ServerInventory {
-        ServerInventory {
+        ServerInventory::from_config(ServerConfig {
             name: name.into(),
             source: ServerSource::Http {
                 url: "https://example.com/mcp".into(),
             },
-            tools: Vec::new(),
-            prompts: Vec::new(),
-            resources: Vec::new(),
-        }
+            env: Default::default(),
+            headers: Default::default(),
+        })
     }
 
     #[test]
