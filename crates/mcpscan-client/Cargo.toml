@@ -10,6 +10,12 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+mcpscan-core.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

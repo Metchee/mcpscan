@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/Metchee/mcpscan"
 keywords = ["mcp", "security", "llm", "scanner", "sarif"]
@@ -14,13 +14,20 @@ categories = ["command-line-utilities", "development-tools"]
 [workspace.dependencies]
 # Internal crates
 mcpscan-core = { path = "crates/mcpscan-core", version = "0.1.0" }
+mcpscan-client = { path = "crates/mcpscan-client", version = "0.1.0" }
 mcpscan-report = { path = "crates/mcpscan-report", version = "0.1.0" }
 
 # External crates
 clap = { version = "4.5", features = ["derive"] }
+rmcp = { version = "3.12", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+tokio = { version = "1.48", features = ["rt", "time", "process", "net", "io-util", "macros"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

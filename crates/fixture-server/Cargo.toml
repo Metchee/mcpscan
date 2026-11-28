@@ -1,0 +1,19 @@
+[package]
+name = "mcpscan-fixture-server"
+description = "Minimal MCP server that serves a JSON fixture, used to test mcpscan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+mcpscan-client.workspace = true
+mcpscan-core.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

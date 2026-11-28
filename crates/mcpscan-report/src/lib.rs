@@ -1,22 +1,32 @@
-//! Output formats for `mcpscan` findings.
+//! Output formats for `mcpscan`: findings and server inventories.
+//!
+//! Text output never prints server-supplied strings raw: control and
+//! invisible characters are escaped first (see [`sanitize`]), so a hostile
+//! server cannot inject terminal escape sequences or hide text from the
+//! person reading the report.
 //!
 //! SARIF 2.1.0 output (for GitHub code scanning) is planned for phase 5.
 
-use mcpscan_core::Finding;
+mod inventory;
+mod text;
+
+use mcpscan_core::{Finding, ServerInventory};
+
+pub use text::sanitize;
 
 /// Supported output formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     /// Human-readable text for a terminal.
     Pretty,
-    /// Machine-readable JSON array of findings.
+    /// Machine-readable JSON.
     Json,
 }
 
 /// Errors that can happen while rendering a report.
 #[derive(Debug, thiserror::Error)]
 pub enum ReportError {
-    #[error("could not serialize findings to JSON: {0}")]
+    #[error("could not serialize to JSON: {0}")]
     Json(#[from] serde_json::Error),
 }
 
@@ -25,6 +35,17 @@ pub fn render(findings: &[Finding], format: Format) -> Result<String, ReportErro
     match format {
         Format::Pretty => Ok(render_pretty(findings)),
         Format::Json => Ok(serde_json::to_string_pretty(findings)? + "\n"),
+    }
+}
+
+/// Renders what each server exposes, in the requested format.
+pub fn render_inventory(
+    servers: &[ServerInventory],
+    format: Format,
+) -> Result<String, ReportError> {
+    match format {
+        Format::Pretty => Ok(inventory::render_pretty(servers)),
+        Format::Json => Ok(serde_json::to_string_pretty(servers)? + "\n"),
     }
 }
 
@@ -37,7 +58,10 @@ fn render_pretty(findings: &[Finding]) -> String {
     for finding in findings {
         out.push_str(&format!(
             "[{}] {} {}\n    {}\n",
-            finding.severity, finding.rule_id, finding.location, finding.message
+            finding.severity,
+            finding.rule_id,
+            sanitize(&finding.location.to_string()),
+            sanitize(&finding.message)
         ));
     }
     out.push_str(&format!("\n{} issue(s) found.\n", findings.len()));
