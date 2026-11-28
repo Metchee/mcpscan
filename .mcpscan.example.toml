@@ -1,0 +1,20 @@
+# Example policy. Copy it to `.mcpscan.toml` at the root of your project:
+# `mcpscan scan` picks it up automatically (or pass `--policy <file>`).
+# Unknown keys are rejected, so a typo cannot silently disable a check.
+
+[rules]
+# Rules to skip entirely.
+disable = ["MCP009"]
+
+# Findings you have reviewed and accept. `server` and `tool` narrow the match;
+# `rule = "*"` matches every rule. Always write down why.
+[[ignore]]
+rule = "MCP004"
+server = "devops"
+tool = "run_shell_command"
+reason = "Runs inside an ephemeral container without credentials"
+
+[[ignore]]
+rule = "MCP006"
+server = "filesystem"
+reason = "Pinned by the lock file of our internal registry mirror"

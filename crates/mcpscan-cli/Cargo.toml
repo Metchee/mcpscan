@@ -19,6 +19,7 @@ mcpscan-core.workspace = true
 mcpscan-report.workspace = true
 clap.workspace = true
 tokio.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

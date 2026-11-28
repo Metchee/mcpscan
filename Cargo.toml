@@ -23,6 +23,8 @@ rmcp = { version = "3.12", default-features = false, features = [
     "client",
     "transport-child-process",
     "transport-streamable-http-client-reqwest",
+    # TLS for https:// servers, through rustls (no system OpenSSL needed).
+    "reqwest",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -39,6 +41,13 @@ expect_used = "deny"
 panic = "warn"
 dbg_macro = "warn"
 todo = "warn"
+
+# Keep debug builds small: full debug info only for our own crates.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 lto = true

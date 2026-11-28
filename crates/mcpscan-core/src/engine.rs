@@ -1,9 +1,11 @@
-use crate::{Finding, Rule, ServerInventory};
+use crate::rule::RuleInfo;
+use crate::{Context, Finding, LockFile, Policy, Rule, ServerInventory, rules};
 
 /// Runs a set of rules against a set of servers.
 #[derive(Default)]
 pub struct Engine {
     rules: Vec<Box<dyn Rule>>,
+    policy: Policy,
 }
 
 impl Engine {
@@ -12,10 +14,29 @@ impl Engine {
         Self::default()
     }
 
+    /// Creates an engine with every built-in rule.
+    pub fn with_default_rules() -> Self {
+        rules::all()
+            .into_iter()
+            .fold(Self::new(), |engine, rule| engine.with_boxed_rule(rule))
+    }
+
     /// Adds a rule to the engine.
     #[must_use]
-    pub fn with_rule(mut self, rule: impl Rule + 'static) -> Self {
-        self.rules.push(Box::new(rule));
+    pub fn with_rule(self, rule: impl Rule + 'static) -> Self {
+        self.with_boxed_rule(Box::new(rule))
+    }
+
+    #[must_use]
+    fn with_boxed_rule(mut self, rule: Box<dyn Rule>) -> Self {
+        self.rules.push(rule);
+        self
+    }
+
+    /// Applies a policy (disabled rules, ignored findings) to every run.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
         self
     }
 
@@ -24,19 +45,42 @@ impl Engine {
         self.rules.len()
     }
 
-    /// Runs every rule on every server. Findings are sorted most severe first,
-    /// then by rule identifier, so the output is deterministic.
-    pub fn run(&self, servers: &[ServerInventory]) -> Vec<Finding> {
+    /// Description of every registered rule, in registration order.
+    pub fn rules(&self) -> Vec<RuleInfo> {
+        self.rules
+            .iter()
+            .map(|rule| RuleInfo {
+                id: rule.id(),
+                name: rule.name(),
+                summary: rule.summary(),
+                default_severity: rule.default_severity(),
+            })
+            .collect()
+    }
+
+    /// Runs every enabled rule on every server. Findings are sorted most
+    /// severe first, then by rule and location, so output is deterministic.
+    pub fn run(&self, servers: &[ServerInventory], lock: Option<&LockFile>) -> Vec<Finding> {
+        let context = Context::new(servers).with_lock(lock);
+
         let mut findings: Vec<Finding> = servers
             .iter()
-            .flat_map(|server| self.rules.iter().flat_map(|rule| rule.check(server)))
+            .flat_map(|server| {
+                self.rules
+                    .iter()
+                    .filter(|rule| self.policy.is_enabled(rule.id()))
+                    .flat_map(move |rule| rule.check(server, &context))
+            })
+            .filter(|finding| !self.policy.is_ignored(finding))
             .collect();
 
         findings.sort_by(|a, b| {
             b.severity
                 .cmp(&a.severity)
                 .then_with(|| a.rule_id.cmp(&b.rule_id))
+                .then_with(|| a.location.to_string().cmp(&b.location.to_string()))
         });
+        findings.dedup();
         findings
     }
 }
@@ -61,37 +105,36 @@ mod tests {
             "always-flag"
         }
 
+        fn summary(&self) -> &'static str {
+            "Flags everything."
+        }
+
         fn default_severity(&self) -> Severity {
             self.severity
         }
 
-        fn check(&self, server: &ServerInventory) -> Vec<Finding> {
-            vec![Finding {
-                rule_id: self.id.to_owned(),
-                severity: self.severity,
-                message: "flagged".into(),
-                location: Location {
-                    server: server.name().to_owned(),
-                    element: Element::Server,
-                },
-            }]
+        fn check(&self, server: &ServerInventory, _context: &Context<'_>) -> Vec<Finding> {
+            vec![Finding::new(
+                self.id,
+                self.severity,
+                "flagged",
+                Location::new(server.name(), Element::Server),
+            )]
         }
     }
 
     fn server(name: &str) -> ServerInventory {
-        ServerInventory::from_config(ServerConfig {
-            name: name.into(),
-            source: ServerSource::Http {
+        ServerInventory::from_config(ServerConfig::new(
+            name,
+            ServerSource::Http {
                 url: "https://example.com/mcp".into(),
             },
-            env: Default::default(),
-            headers: Default::default(),
-        })
+        ))
     }
 
     #[test]
     fn empty_engine_reports_nothing() {
-        assert!(Engine::new().run(&[server("a")]).is_empty());
+        assert!(Engine::new().run(&[server("a")], None).is_empty());
     }
 
     #[test]
@@ -106,10 +149,36 @@ mod tests {
                 severity: Severity::Critical,
             });
 
-        let findings = engine.run(&[server("a"), server("b")]);
+        let findings = engine.run(&[server("a"), server("b")], None);
 
         assert_eq!(findings.len(), 4);
         assert_eq!(findings[0].severity, Severity::Critical);
         assert_eq!(findings[3].severity, Severity::Low);
+    }
+
+    #[test]
+    fn policy_disables_rules() {
+        let policy: Policy = "[rules]\ndisable = [\"MCP001\"]".parse().unwrap();
+        let engine = Engine::new()
+            .with_rule(AlwaysFlag {
+                id: "MCP001",
+                severity: Severity::High,
+            })
+            .with_policy(policy);
+
+        assert!(engine.run(&[server("a")], None).is_empty());
+    }
+
+    #[test]
+    fn default_rules_have_unique_ids() {
+        let mut ids: Vec<_> = Engine::with_default_rules()
+            .rules()
+            .into_iter()
+            .map(|rule| rule.id)
+            .collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count);
     }
 }

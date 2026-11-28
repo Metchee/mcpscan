@@ -16,6 +16,31 @@ pub struct ServerConfig {
     /// HTTP headers sent to a remote server.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    /// Where this entry was declared, when it came from a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+impl ServerConfig {
+    /// A configuration with no env, headers or origin.
+    pub fn new(name: impl Into<String>, source: ServerSource) -> Self {
+        Self {
+            name: name.into(),
+            source,
+            env: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            origin: None,
+        }
+    }
+}
+
+/// Position of a server entry in a configuration file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// Path of the file, as given on the command line.
+    pub path: String,
+    /// 1-based line where the entry starts.
+    pub line: u32,
 }
 
 /// Transport used to reach a server.

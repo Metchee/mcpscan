@@ -1,346 +1,256 @@
-use std::path::PathBuf;
+mod args;
+mod gather;
+
+use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
-use mcpscan_client::{CollectOptions, collect, load_config};
-use mcpscan_core::{Engine, ServerConfig, ServerInventory, ServerSource};
-use mcpscan_report::{Format, ReportError, sanitize};
+use clap::Parser;
+use mcpscan_core::{ChangeKind, Engine, ItemKind, LockFile, Policy};
+use mcpscan_report::{Format, Report, sanitize};
 
-/// Security scanner for MCP (Model Context Protocol) servers.
-#[derive(Parser)]
-#[command(name = "mcpscan", version, about)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
+use crate::args::{Cli, Command, DiffArgs, FailOn, InventoryArgs, PinArgs, ScanArgs};
+use crate::gather::{Gathered, gather};
+
+/// Exit codes, documented in the README.
+mod exit {
+    /// Findings at or above `--fail-on`, or changes reported by `diff`.
+    pub const FINDINGS: u8 = 1;
+    /// Invalid arguments, configuration, policy or lock file.
+    pub const USAGE: u8 = 2;
+    /// Some servers could not be reached.
+    pub const UNREACHABLE: u8 = 3;
 }
 
-#[derive(Subcommand)]
-enum Command {
-    /// Audit MCP servers for security issues.
-    Scan(CommonArgs),
-    /// Show what MCP servers expose: tools, prompts and resources.
-    Inventory(CommonArgs),
-    /// Record a fingerprint of every tool in `mcp.lock`.
-    Pin,
-    /// Compare servers against `mcp.lock` to detect rug pulls.
-    Diff,
-}
-
-#[derive(Args)]
-struct CommonArgs {
-    #[command(flatten)]
-    target: Target,
-
-    /// Only read the configuration: never start or contact a server.
-    #[arg(long = "static")]
-    static_only: bool,
-
-    /// Seconds to wait for each server before giving up.
-    #[arg(long, value_name = "SECONDS", default_value_t = 30)]
-    timeout: u64,
-
-    /// Output format.
-    #[arg(long, value_enum, default_value_t = OutputFormat::Pretty)]
-    format: OutputFormat,
-}
-
-/// What to inspect. Exactly one must be given.
-#[derive(Args)]
-#[group(required = true, multiple = false)]
-struct Target {
-    /// MCP client configuration file (Claude Desktop, Claude Code, Cursor, VS Code).
-    #[arg(long, value_name = "FILE")]
-    config: Option<PathBuf>,
-
-    /// Command line that starts a local server over stdio. This RUNS the server.
-    #[arg(long, value_name = "COMMAND")]
-    stdio: Option<String>,
-
-    /// URL of a remote server (Streamable HTTP).
-    #[arg(long, value_name = "URL")]
-    http: Option<String>,
-}
-
-impl Target {
-    fn servers(&self) -> Result<Vec<ServerConfig>, String> {
-        if let Some(path) = &self.config {
-            return load_config(path).map_err(|error| error.to_string());
-        }
-
-        let source = if let Some(line) = &self.stdio {
-            let mut words = split_command_line(line)
-                .ok_or("--stdio: unbalanced quotes")?
-                .into_iter();
-            let command = words.next().ok_or("--stdio: missing command")?;
-            ServerSource::Stdio {
-                command,
-                args: words.collect(),
-            }
-        } else if let Some(url) = &self.http {
-            ServerSource::Http { url: url.clone() }
-        } else {
-            return Err("no target given".to_owned());
-        };
-
-        let name = match source {
-            ServerSource::Stdio { .. } => "stdio",
-            ServerSource::Http { .. } => "http",
-        };
-        Ok(vec![ServerConfig {
-            name: name.to_owned(),
-            source,
-            env: Default::default(),
-            headers: Default::default(),
-        }])
-    }
-}
-
-/// Splits a command line on whitespace, honouring single and double quotes.
-///
-/// Backslashes are kept as is (no escape sequences), so Windows paths such as
-/// `C:\tools\server.exe` work. Returns `None` on an unclosed quote.
-fn split_command_line(line: &str) -> Option<Vec<String>> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut in_word = false;
-    let mut quote: Option<char> = None;
-
-    for character in line.chars() {
-        match quote {
-            Some(open) if character == open => quote = None,
-            Some(_) => current.push(character),
-            None if character == '"' || character == '\'' => {
-                quote = Some(character);
-                in_word = true;
-            }
-            None if character.is_whitespace() => {
-                if in_word {
-                    words.push(std::mem::take(&mut current));
-                    in_word = false;
-                }
-            }
-            None => {
-                current.push(character);
-                in_word = true;
-            }
-        }
-    }
-
-    if quote.is_some() {
-        return None;
-    }
-    if in_word {
-        words.push(current);
-    }
-    Some(words)
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum OutputFormat {
-    Pretty,
-    Json,
-}
-
-impl From<OutputFormat> for Format {
-    fn from(format: OutputFormat) -> Self {
-        match format {
-            OutputFormat::Pretty => Self::Pretty,
-            OutputFormat::Json => Self::Json,
-        }
-    }
-}
-
-/// Exit code for invalid arguments or configuration.
-const EXIT_USAGE: u8 = 2;
+const DEFAULT_POLICY: &str = ".mcpscan.toml";
+const DEFAULT_LOCK: &str = "mcp.lock";
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
+    let result = match cli.command {
         Command::Scan(args) => scan(&args),
         Command::Inventory(args) => inventory(&args),
-        Command::Pin | Command::Diff => {
-            eprintln!("mcpscan: not implemented yet (planned for phase 4)");
-            ExitCode::from(EXIT_USAGE)
+        Command::Pin(args) => pin(&args),
+        Command::Diff(args) => diff(&args),
+        Command::Rules => {
+            rules();
+            Ok(ExitCode::SUCCESS)
         }
-    }
-}
-
-fn inventory(args: &CommonArgs) -> ExitCode {
-    let gathered = match gather(args) {
-        Ok(gathered) => gathered,
-        Err(code) => return code,
     };
-    let printed = print(mcpscan_report::render_inventory(
-        &gathered.servers,
-        args.format.into(),
-    ));
-    exit_code(printed, gathered.failures)
+    result.unwrap_or_else(|code| code)
 }
 
-fn scan(args: &CommonArgs) -> ExitCode {
-    let gathered = match gather(args) {
-        Ok(gathered) => gathered,
-        Err(code) => return code,
+/// A command's outcome: `Err` carries the exit code of an early failure,
+/// already reported on stderr.
+type Outcome = Result<ExitCode, ExitCode>;
+
+fn usage_error(message: impl std::fmt::Display) -> ExitCode {
+    eprintln!("mcpscan: {message}");
+    ExitCode::from(exit::USAGE)
+}
+
+fn scan(args: &ScanArgs) -> Outcome {
+    let policy = load_policy(args.policy.as_deref())?;
+    let lock = load_lock(args.lock.as_deref(), false)?;
+    let gathered = gather(&args.common)?;
+
+    let engine = Engine::with_default_rules().with_policy(policy);
+    let findings = engine.run(&gathered.servers, lock.as_ref());
+    let rules = engine.rules();
+    let report = Report {
+        findings: &findings,
+        rules: &rules,
+        servers: &gathered.servers,
     };
-    // Detection rules arrive in phase 2: the pipeline already runs end to end.
-    let findings = Engine::new().run(&gathered.servers);
-    let printed = print(mcpscan_report::render(&findings, args.format.into()));
-    exit_code(printed, gathered.failures)
-}
+    let text = mcpscan_report::render(&report, args.format.into()).map_err(usage_error)?;
+    write_output(&text, args.output.as_deref())?;
 
-struct Gathered {
-    servers: Vec<ServerInventory>,
-    /// Servers that could not be reached. They are still in `servers`, with
-    /// only their configuration, so static checks can run on them.
-    failures: usize,
-}
-
-fn gather(args: &CommonArgs) -> Result<Gathered, ExitCode> {
-    let configs = args.target.servers().map_err(|error| {
-        eprintln!("mcpscan: {error}");
-        ExitCode::from(EXIT_USAGE)
-    })?;
-
-    if args.static_only {
-        return Ok(Gathered {
-            servers: configs
-                .into_iter()
-                .map(ServerInventory::from_config)
-                .collect(),
-            failures: 0,
-        });
-    }
-
-    warn_before_starting_local_servers(&configs);
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| {
-            eprintln!("mcpscan: could not start the async runtime: {error}");
-            ExitCode::FAILURE
-        })?;
-    let options = CollectOptions {
-        timeout: Duration::from_secs(args.timeout),
-        ..CollectOptions::default()
+    let failing = match args.fail_on {
+        FailOn::None => false,
+        FailOn::Severity(threshold) => findings.iter().any(|f| f.severity >= threshold),
     };
-
-    let mut gathered = Gathered {
-        servers: Vec::with_capacity(configs.len()),
-        failures: 0,
-    };
-    for config in configs {
-        match runtime.block_on(collect(&config, &options)) {
-            Ok(inventory) => gathered.servers.push(inventory),
-            Err(error) => {
-                // The error may quote the server's own words: sanitize it.
-                eprintln!(
-                    "mcpscan: {}: {}",
-                    sanitize(&config.name),
-                    sanitize(&error.to_string())
-                );
-                gathered.failures += 1;
-                gathered.servers.push(ServerInventory::from_config(config));
-            }
-        }
-    }
-    Ok(gathered)
-}
-
-/// ADR 0002: starting a stdio server runs its code, so say so first.
-fn warn_before_starting_local_servers(configs: &[ServerConfig]) {
-    let local: Vec<String> = configs
-        .iter()
-        .filter(|config| matches!(config.source, ServerSource::Stdio { .. }))
-        .map(|config| sanitize(&config.name))
-        .collect();
-    if !local.is_empty() {
-        eprintln!(
-            "mcpscan: warning: starting {} local server(s) to inspect them ({}). \
-             This runs their code on this machine; use --static to avoid it.",
-            local.len(),
-            local.join(", ")
-        );
-    }
-}
-
-fn print(report: Result<String, ReportError>) -> bool {
-    match report {
-        Ok(text) => {
-            print!("{text}");
-            true
-        }
-        Err(error) => {
-            eprintln!("mcpscan: {error}");
-            false
-        }
-    }
-}
-
-fn exit_code(printed: bool, failures: usize) -> ExitCode {
-    if printed && failures == 0 {
-        ExitCode::SUCCESS
+    Ok(if failing {
+        ExitCode::from(exit::FINDINGS)
     } else {
-        ExitCode::FAILURE
-    }
+        unreachable_code(&gathered)
+    })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::CommandFactory;
+fn inventory(args: &InventoryArgs) -> Outcome {
+    let gathered = gather(&args.common)?;
+    let format = match args.format {
+        args::InventoryFormat::Pretty => Format::Pretty,
+        args::InventoryFormat::Json => Format::Json,
+    };
+    let text = mcpscan_report::render_inventory(&gathered.servers, format).map_err(usage_error)?;
+    write_output(&text, None)?;
+    Ok(unreachable_code(&gathered))
+}
 
-    fn target_of(args: &[&str]) -> Target {
-        match Cli::try_parse_from(args).unwrap().command {
-            Command::Scan(common) | Command::Inventory(common) => common.target,
-            Command::Pin | Command::Diff => unreachable!("tests only parse scan or inventory"),
+fn pin(args: &PinArgs) -> Outcome {
+    if args.common.static_only {
+        return Err(usage_error(
+            "pin needs to connect to the servers; drop --static",
+        ));
+    }
+    let path = args.lock.as_deref().unwrap_or(Path::new(DEFAULT_LOCK));
+    let gathered = gather(&args.common)?;
+
+    // Keep entries of servers that were not reached this time.
+    let mut lock = load_lock(Some(path), false)?.unwrap_or_default();
+    let fresh = LockFile::from_servers(&gathered.servers);
+    let pinned_tools: usize = fresh
+        .servers
+        .values()
+        .map(|server| server.tools.len())
+        .sum();
+    let pinned_servers = fresh.servers.len();
+    lock.version = fresh.version;
+    lock.servers.extend(fresh.servers);
+
+    let text = serde_json::to_string_pretty(&lock).map_err(usage_error)? + "\n";
+    std::fs::write(path, text)
+        .map_err(|error| usage_error(format!("could not write {}: {error}", path.display())))?;
+    eprintln!(
+        "mcpscan: pinned {pinned_tools} tool(s) from {pinned_servers} server(s) in {}",
+        path.display()
+    );
+    Ok(unreachable_code(&gathered))
+}
+
+fn diff(args: &DiffArgs) -> Outcome {
+    if args.common.static_only {
+        return Err(usage_error(
+            "diff needs to connect to the servers; drop --static",
+        ));
+    }
+    let path = args.lock.as_deref().unwrap_or(Path::new(DEFAULT_LOCK));
+    let Some(lock) = load_lock(Some(path), true)? else {
+        return Err(usage_error(format!(
+            "{} not found: run `mcpscan pin` first",
+            path.display()
+        )));
+    };
+    let gathered = gather(&args.common)?;
+
+    let mut changed = 0;
+    for server in &gathered.servers {
+        let Some(changes) = lock.compare(server) else {
+            if server.server_info.is_some() {
+                println!("{}: not pinned", sanitize(server.name()));
+            }
+            continue;
+        };
+        if changes.is_empty() {
+            println!("{}: unchanged", sanitize(server.name()));
+            continue;
+        }
+        println!("{}: {} change(s)", sanitize(server.name()), changes.len());
+        for change in changes {
+            changed += 1;
+            let what = match change.item {
+                ItemKind::Instructions => "instructions".to_owned(),
+                ItemKind::Tool => format!("tool `{}`", sanitize(&change.name)),
+                ItemKind::Prompt => format!("prompt `{}`", sanitize(&change.name)),
+                ItemKind::Resource => format!("resource `{}`", sanitize(&change.name)),
+            };
+            match change.kind {
+                ChangeKind::Added => println!("  + {what}"),
+                ChangeKind::Removed => println!("  - {what}"),
+                ChangeKind::Modified {
+                    old_description,
+                    new_description,
+                } => {
+                    println!("  ~ {what}");
+                    if old_description != new_description {
+                        println!(
+                            "      was: {}",
+                            sanitize(&old_description.unwrap_or_default())
+                        );
+                        println!(
+                            "      now: {}",
+                            sanitize(&new_description.unwrap_or_default())
+                        );
+                    } else {
+                        println!("      schema or annotations changed");
+                    }
+                }
+            }
         }
     }
 
-    #[test]
-    fn cli_definition_is_valid() {
-        Cli::command().debug_assert();
-    }
+    Ok(if changed > 0 {
+        ExitCode::from(exit::FINDINGS)
+    } else {
+        unreachable_code(&gathered)
+    })
+}
 
-    #[test]
-    fn scan_requires_exactly_one_target() {
-        assert!(Cli::try_parse_from(["mcpscan", "scan"]).is_err());
-        assert!(Cli::try_parse_from(["mcpscan", "scan", "--http", "a", "--stdio", "b"]).is_err());
-        assert!(Cli::try_parse_from(["mcpscan", "scan", "--http", "https://x/mcp"]).is_ok());
-    }
-
-    #[test]
-    fn stdio_command_line_honours_quotes() {
-        let servers = target_of(&[
-            "mcpscan",
-            "inventory",
-            "--stdio",
-            "node 'my server.js' --port 3000",
-        ])
-        .servers()
-        .unwrap();
-
-        assert_eq!(
-            servers[0].source,
-            ServerSource::Stdio {
-                command: "node".into(),
-                args: vec!["my server.js".into(), "--port".into(), "3000".into()],
-            }
+fn rules() {
+    for rule in Engine::with_default_rules().rules() {
+        println!(
+            "{}  {:<22} {:<8}  {}",
+            rule.id,
+            rule.name,
+            rule.default_severity.as_str(),
+            rule.summary
         );
     }
+}
 
-    #[test]
-    fn command_line_keeps_windows_paths_and_empty_quotes() {
-        assert_eq!(
-            split_command_line(r#"C:\tools\server.exe "C:\My Files\a.json" '' x"#).unwrap(),
-            [r"C:\tools\server.exe", r"C:\My Files\a.json", "", "x"]
-        );
+fn unreachable_code(gathered: &Gathered) -> ExitCode {
+    if gathered.failures > 0 {
+        ExitCode::from(exit::UNREACHABLE)
+    } else {
+        ExitCode::SUCCESS
     }
+}
 
-    #[test]
-    fn stdio_rejects_unbalanced_quotes() {
-        let target = target_of(&["mcpscan", "scan", "--stdio", "node 'oops"]);
-        assert!(target.servers().is_err());
+/// Loads `--policy`, or `.mcpscan.toml` from the current directory if present.
+fn load_policy(path: Option<&Path>) -> Result<Policy, ExitCode> {
+    let (path, required) = match path {
+        Some(path) => (path, true),
+        None => (Path::new(DEFAULT_POLICY), false),
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) => text
+            .parse()
+            .map_err(|error| usage_error(format!("{}: {error}", path.display()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !required => {
+            Ok(Policy::default())
+        }
+        Err(error) => Err(usage_error(format!(
+            "could not read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+/// Loads a lock file. A missing default file is not an error.
+fn load_lock(path: Option<&Path>, required: bool) -> Result<Option<LockFile>, ExitCode> {
+    let explicit = path.is_some();
+    let path = path.unwrap_or(Path::new(DEFAULT_LOCK));
+    match std::fs::read_to_string(path) {
+        Ok(text) => text
+            .parse()
+            .map(Some)
+            .map_err(|error| usage_error(format!("{}: {error}", path.display()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !(required && explicit) => {
+            Ok(None)
+        }
+        Err(error) => Err(usage_error(format!(
+            "could not read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn write_output(text: &str, path: Option<&Path>) -> Result<(), ExitCode> {
+    match path {
+        Some(path) => std::fs::write(path, text)
+            .map_err(|error| usage_error(format!("could not write {}: {error}", path.display()))),
+        None => {
+            print!("{text}");
+            Ok(())
+        }
     }
 }

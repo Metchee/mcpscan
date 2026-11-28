@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mcpscan_core::{ServerConfig, ServerSource};
+use mcpscan_core::{Origin, ServerConfig, ServerSource};
 use serde::Deserialize;
 
 /// Configuration files larger than this are rejected rather than parsed.
@@ -92,14 +92,27 @@ pub fn parse_config(text: &str, origin: &Path) -> Result<Vec<ServerConfig>, Conf
         .into_iter()
         .flatten()
         .chain(raw.servers.into_iter().flatten())
-        .map(|(name, server)| to_server_config(name, server, origin))
+        .map(|(name, server)| to_server_config(name, server, origin, text))
         .collect()
+}
+
+/// 1-based line of the `"name":` key that opens a server entry, so reports
+/// (SARIF in particular) can point at it. Falls back to line 1.
+fn line_of_entry(text: &str, name: &str) -> u32 {
+    let key = format!("\"{name}\"");
+    let offset = text
+        .match_indices(&key)
+        .map(|(at, _)| at)
+        .find(|&at| text[at + key.len()..].trim_start().starts_with(':'));
+    let line = offset.map_or(1, |at| text[..at].matches('\n').count() + 1);
+    u32::try_from(line).unwrap_or(u32::MAX)
 }
 
 fn to_server_config(
     name: String,
     raw: RawServer,
     origin: &Path,
+    text: &str,
 ) -> Result<ServerConfig, ConfigError> {
     let source = match (raw.command, raw.url) {
         (Some(command), _) => ServerSource::Stdio {
@@ -115,11 +128,16 @@ fn to_server_config(
         }
     };
 
+    let line = line_of_entry(text, &name);
     Ok(ServerConfig {
         name,
         source,
         env: stringify_values(raw.env),
         headers: stringify_values(raw.headers),
+        origin: Some(Origin {
+            path: origin.to_string_lossy().into_owned(),
+            line,
+        }),
     })
 }
 
@@ -182,6 +200,8 @@ mod tests {
             }
         );
         assert_eq!(servers[1].headers["Authorization"], "Bearer x");
+        assert_eq!(servers[0].origin.as_ref().map(|o| o.line), Some(3));
+        assert_eq!(servers[1].origin.as_ref().map(|o| o.line), Some(8));
     }
 
     #[test]

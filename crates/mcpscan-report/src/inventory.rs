@@ -121,14 +121,12 @@ mod tests {
 
     #[test]
     fn lists_tools_with_hints_and_escapes_hostile_text() {
-        let mut server = ServerInventory::from_config(ServerConfig {
-            name: "demo".into(),
-            source: ServerSource::Http {
+        let mut server = ServerInventory::from_config(ServerConfig::new(
+            "demo",
+            ServerSource::Http {
                 url: "https://example.com/mcp".into(),
             },
-            env: Default::default(),
-            headers: Default::default(),
-        });
+        ));
         server.server_info = Some(ServerInfo {
             name: "demo-server".into(),
             version: "1.0".into(),
@@ -153,15 +151,13 @@ mod tests {
 
     #[test]
     fn says_when_nothing_was_collected() {
-        let server = ServerInventory::from_config(ServerConfig {
-            name: "local".into(),
-            source: ServerSource::Stdio {
+        let server = ServerInventory::from_config(ServerConfig::new(
+            "local",
+            ServerSource::Stdio {
                 command: "node".into(),
                 args: vec!["server.js".into()],
             },
-            env: Default::default(),
-            headers: Default::default(),
-        });
+        ));
 
         let out = render_pretty(&[server]);
 

@@ -10,15 +10,13 @@ fn fixture_server(fixture: &str) -> ServerConfig {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/servers")
         .join(fixture);
-    ServerConfig {
-        name: fixture.trim_end_matches(".json").to_owned(),
-        source: ServerSource::Stdio {
+    ServerConfig::new(
+        fixture.trim_end_matches(".json"),
+        ServerSource::Stdio {
             command: env!("CARGO_BIN_EXE_mcpscan-fixture-server").to_owned(),
             args: vec![path.to_string_lossy().into_owned()],
         },
-        env: Default::default(),
-        headers: Default::default(),
-    }
+    )
 }
 
 #[tokio::test]
@@ -54,15 +52,13 @@ async fn collects_everything_a_server_exposes() {
 
 #[tokio::test]
 async fn reports_a_command_that_does_not_exist() {
-    let config = ServerConfig {
-        name: "missing".into(),
-        source: ServerSource::Stdio {
+    let config = ServerConfig::new(
+        "missing",
+        ServerSource::Stdio {
             command: "mcpscan-this-command-does-not-exist".into(),
             args: Vec::new(),
         },
-        env: Default::default(),
-        headers: Default::default(),
-    };
+    );
 
     let error = collect(&config, &CollectOptions::default())
         .await
@@ -81,4 +77,22 @@ async fn gives_up_on_a_server_that_never_answers() {
         .await
         .unwrap_err();
     assert!(matches!(error, CollectError::Timeout(_)), "{error}");
+}
+
+#[tokio::test]
+async fn hidden_unicode_survives_the_wire() {
+    let inventory = collect(
+        &fixture_server("hidden-unicode.json"),
+        &CollectOptions::default(),
+    )
+    .await
+    .unwrap();
+    let description = inventory.tools[0]
+        .description
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        description.contains('\u{E0072}'),
+        "tag characters were lost"
+    );
 }
