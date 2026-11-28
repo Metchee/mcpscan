@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use mcpscan_client::{CollectOptions, collect, load_config};
+use mcpscan_client::{CollectOptions, ConfigError, collect, discover, load_config};
 use mcpscan_core::{ServerConfig, ServerInventory, ServerSource};
 use mcpscan_report::sanitize;
 
@@ -67,6 +67,9 @@ pub fn gather(args: &CommonArgs) -> Result<Gathered, ExitCode> {
 }
 
 fn servers(target: &Target) -> Result<Vec<ServerConfig>, String> {
+    if target.discover {
+        return discovered_servers();
+    }
     if let Some(path) = &target.config {
         return load_config(path).map_err(|error| error.to_string());
     }
@@ -89,6 +92,37 @@ fn servers(target: &Target) -> Result<Vec<ServerConfig>, String> {
         return Err("no target given".to_owned());
     };
     Ok(vec![ServerConfig::new(name, source)])
+}
+
+/// Servers of every configuration file found on the machine. Names are
+/// prefixed with the client (`cursor/github`) so they stay unique.
+fn discovered_servers() -> Result<Vec<ServerConfig>, String> {
+    let known = discover();
+    if known.is_empty() {
+        return Err("no MCP client configuration found; use --config <FILE>".to_owned());
+    }
+
+    let mut servers = Vec::new();
+    for config in known {
+        match load_config(&config.path) {
+            Ok(found) => {
+                eprintln!(
+                    "mcpscan: {}: {} server(s) in {}",
+                    config.client,
+                    found.len(),
+                    config.path.display()
+                );
+                servers.extend(found.into_iter().map(|mut server| {
+                    server.name = format!("{}/{}", config.client, server.name);
+                    server
+                }));
+            }
+            // `~/.claude.json` exists for every Claude Code user, with or without servers.
+            Err(ConfigError::NoServers { .. }) => {}
+            Err(error) => eprintln!("mcpscan: warning: skipping {error}"),
+        }
+    }
+    Ok(servers)
 }
 
 /// ADR 0002: starting a stdio server runs its code, so say so first.
@@ -155,6 +189,7 @@ mod tests {
     #[test]
     fn stdio_command_line_honours_quotes() {
         let target = Target {
+            discover: false,
             config: None,
             stdio: Some("node 'my server.js' --port 3000".into()),
             http: None,

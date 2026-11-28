@@ -5,11 +5,16 @@ use mcpscan_core::Severity;
 use mcpscan_report::Format;
 
 /// Security scanner for MCP (Model Context Protocol) servers.
-///
-/// Exit codes: 0 clean, 1 findings at or above --fail-on (or changes for
-/// `diff`), 2 invalid usage or configuration, 3 some servers unreachable.
 #[derive(Parser)]
-#[command(name = "mcpscan", version, about, long_about = None)]
+#[command(
+    name = "mcpscan",
+    version,
+    about,
+    long_about = None,
+    after_help = "Exit codes: 0 clean, 1 findings at or above --fail-on (or changes for `diff`), \
+                  2 invalid usage or configuration, 3 some servers unreachable.\n\
+                  Rules: https://github.com/Metchee/mcpscan/tree/main/docs/rules"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -103,6 +108,11 @@ pub struct DiffArgs {
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 pub struct Target {
+    /// Every MCP client configuration found on this machine and in the
+    /// current directory (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf).
+    #[arg(long)]
+    pub discover: bool,
+
     /// MCP client configuration file (Claude Desktop, Claude Code, Cursor, VS Code).
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
