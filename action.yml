@@ -22,7 +22,7 @@ inputs:
     description: Where to write the SARIF report.
     default: mcpscan.sarif
   upload-sarif:
-    description: Upload the report to GitHub code scanning (needs `security-events: write`).
+    description: "Upload the report to GitHub code scanning (needs the `security-events: write` permission)."
     default: "true"
   args:
     description: Extra arguments for `mcpscan scan`, for example "--policy .mcpscan.toml --lock mcp.lock".
