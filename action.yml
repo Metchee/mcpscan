@@ -1,0 +1,129 @@
+name: mcpscan
+description: Scan MCP server configurations for tool poisoning, hidden Unicode, leaked secrets, rug pulls and more.
+author: Metchee
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  config:
+    description: MCP client configuration file to scan (.vscode/mcp.json, .cursor/mcp.json, .mcp.json...).
+    required: true
+  static:
+    description: Only analyse the configuration and never start the servers. Set to "false" to connect to them (this runs their code on the runner).
+    default: "true"
+  fail-on:
+    description: Fail the step when a finding is at least this severe (none, info, low, medium, high, critical).
+    default: high
+  version:
+    description: mcpscan release to use (for example v0.1.0), "latest", or "source" to build the action's own checkout.
+    default: latest
+  sarif-file:
+    description: Where to write the SARIF report.
+    default: mcpscan.sarif
+  upload-sarif:
+    description: Upload the report to GitHub code scanning (needs `security-events: write`).
+    default: "true"
+  args:
+    description: Extra arguments for `mcpscan scan`, for example "--policy .mcpscan.toml --lock mcp.lock".
+    default: ""
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ inputs.sarif-file }}
+  exit-code:
+    description: Exit code of mcpscan (0 clean, 1 findings at or above fail-on, 2 usage error, 3 unreachable servers).
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    # Inputs are passed through environment variables, never interpolated
+    # into scripts, so a crafted input cannot inject shell commands.
+    - name: Install mcpscan
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        bin="$RUNNER_TEMP/mcpscan-bin"
+        mkdir -p "$bin"
+
+        if [ "$VERSION" = "source" ]; then
+          cargo install --locked --quiet --path "$ACTION_PATH/crates/mcpscan-cli" --root "$RUNNER_TEMP/mcpscan-root"
+          cp "$RUNNER_TEMP/mcpscan-root/bin/"mcpscan* "$bin/"
+        else
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)   target=x86_64-unknown-linux-gnu; ext=tar.gz ;;
+            Linux-ARM64) target=aarch64-unknown-linux-gnu; ext=tar.gz ;;
+            macOS-ARM64) target=aarch64-apple-darwin; ext=tar.gz ;;
+            macOS-X64)   target=x86_64-apple-darwin; ext=tar.gz ;;
+            Windows-X64) target=x86_64-pc-windows-msvc; ext=zip ;;
+            *) echo "::error::No mcpscan binary for $RUNNER_OS-$RUNNER_ARCH; use version: source"; exit 1 ;;
+          esac
+
+          tag="$VERSION"
+          if [ "$tag" = "latest" ]; then
+            tag="$(gh release view --repo Metchee/mcpscan --json tagName --jq .tagName)"
+          fi
+          archive="mcpscan-$target.$ext"
+          gh release download "$tag" --repo Metchee/mcpscan --dir "$RUNNER_TEMP" --clobber \
+            --pattern "$archive" --pattern "$archive.sha256"
+          (cd "$RUNNER_TEMP" && sha256sum --check "$archive.sha256")
+
+          if [ "$ext" = "zip" ]; then
+            unzip -q -o "$RUNNER_TEMP/$archive" -d "$bin"
+          else
+            tar -xzf "$RUNNER_TEMP/$archive" -C "$bin"
+          fi
+        fi
+
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/mcpscan" --version
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        CONFIG: ${{ inputs.config }}
+        STATIC: ${{ inputs.static }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        SARIF: ${{ inputs.sarif-file }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        set +e
+        flags=()
+        if [ "$STATIC" = "true" ]; then flags+=(--static); fi
+        # shellcheck disable=SC2086 # ARGS is a list of extra flags on purpose.
+        read -r -a extra <<< "$ARGS"
+
+        # Human-readable report in the log...
+        mcpscan scan --config "$CONFIG" "${flags[@]}" "${extra[@]}" --fail-on none
+        # ...and the SARIF report that decides the outcome.
+        mcpscan scan --config "$CONFIG" "${flags[@]}" "${extra[@]}" \
+          --format sarif --output "$SARIF" --fail-on "$FAIL_ON"
+        code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+
+    - name: Upload to code scanning
+      if: ${{ always() && inputs.upload-sarif == 'true' && hashFiles(inputs.sarif-file) != '' }}
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: mcpscan
+
+    - name: Check result
+      if: ${{ steps.scan.outputs.exit-code != '0' }}
+      shell: bash
+      env:
+        CODE: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        case "$CODE" in
+          1) echo "::error::mcpscan found issues at or above the fail-on severity" ;;
+          3) echo "::warning::some MCP servers could not be reached" ;;
+          *) echo "::error::mcpscan failed (exit code $CODE)" ;;
+        esac
+        exit "$CODE"
