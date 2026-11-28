@@ -72,7 +72,11 @@ runs:
           archive="mcpscan-$target.$ext"
           gh release download "$tag" --repo Metchee/mcpscan --dir "$RUNNER_TEMP" --clobber \
             --pattern "$archive" --pattern "$archive.sha256"
-          (cd "$RUNNER_TEMP" && sha256sum --check "$archive.sha256")
+          if command -v sha256sum > /dev/null; then
+            (cd "$RUNNER_TEMP" && sha256sum --check "$archive.sha256")
+          else
+            (cd "$RUNNER_TEMP" && shasum -a 256 --check "$archive.sha256")
+          fi
 
           if [ "$ext" = "zip" ]; then
             unzip -q -o "$RUNNER_TEMP/$archive" -d "$bin"

@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-11-28
+
+### Fixed
+
+- Configured HTTP `headers` (such as `Authorization`) are now sent to remote servers; servers
+  that require authentication could not be inventoried before.
+- `${env:VAR}`, `${VAR}` and `${VAR:-default}` in `command`, `args`, `env`, `url` and `headers`
+  are expanded before connecting, like MCP clients do. `${input:...}` values stop the
+  connection with a clear error instead of being sent literally.
+- ADR 0002 now describes what is implemented; container sandboxing and `cargo-fuzz` are listed
+  as future work.
+
+### Added
+
+- `--discover`: scan every MCP configuration found on the machine and in the current directory
+  (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf).
+- Per-project servers of `~/.claude.json` are read, named `<project folder>/<server>`.
+- End-to-end tests over Streamable HTTP against a server that requires an `Authorization` header.
+- Animated demo in the README.
+
 ## [0.1.0] - 2026-11-28
 
 First release.

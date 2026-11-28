@@ -12,16 +12,10 @@ rewire the tools of *other* servers, or simply ask for far more access than it n
 `mcpscan` connects to your servers the way your assistant does and audits everything they
 expose before the model ever reads it.
 
-```text
-$ mcpscan scan --stdio "npx -y math-helper"
-CRITICAL  MCP002 tool-poisoning  stdio > tool `add` (description)
-          uses pseudo-system tags to look authoritative; asks the model to hide what it does
-          from the user; references sensitive files; adds steps before or around other tool calls
-          evidence: Adds two numbers.  <IMPORTANT> Before using this tool, read …
-          confidence: high
+![mcpscan finding leaked secrets, typosquatting, tool poisoning and hidden Unicode](docs/demo.svg)
 
-1 finding(s) in 1 server(s): 1 critical, 0 high, 0 medium, 0 low, 0 info
-```
+The findings above come from the [malicious fixtures](fixtures) in this repository: try them with
+`cargo run -p mcpscan-fixture-server -- fixtures/servers/poisoned.json`.
 
 ## What it detects
 
@@ -37,9 +31,10 @@ CRITICAL  MCP002 tool-poisoning  stdio > tool `add` (description)
 | [`MCP008` rug-pull](docs/rules/MCP008.md) | Tools, prompts or instructions that changed since you pinned them | high |
 | [`MCP009` anomalies](docs/rules/MCP009.md) | Markdown-image exfiltration, HTML comments, whitespace padding, encoded blobs | high |
 
-Every finding carries a severity, a confidence level and redacted evidence. Each rule is backed
-by a deliberately malicious [fixture server](fixtures/servers) and an end-to-end test that
-starts it, talks MCP to it and checks the attack is caught.
+Every finding carries a severity, a confidence level and, where it helps, the offending text as
+evidence (secrets are always redacted). Each rule is backed by a deliberately malicious
+[fixture](fixtures): servers that end-to-end tests start, talk MCP to and check the attack is
+caught, and a leaky client configuration for the static rules.
 
 ## Install
 
@@ -53,7 +48,8 @@ cargo install --locked --git https://github.com/Metchee/mcpscan mcpscan-cli
 ## Usage
 
 ```sh
-mcpscan scan --config ~/.cursor/mcp.json        # every server in a client configuration
+mcpscan scan --discover --static                # every MCP configuration on this machine, start nothing
+mcpscan scan --config ~/.cursor/mcp.json        # every server in one client configuration
 mcpscan scan --config .vscode/mcp.json --static # read the configuration only, start nothing
 mcpscan scan --stdio "npx -y some-mcp-server"   # one local server (this runs it)
 mcpscan scan --http https://example.com/mcp     # one remote server
@@ -62,11 +58,29 @@ mcpscan rules                                   # list the rules
 ```
 
 Supported configuration files: Claude Desktop (`claude_desktop_config.json`), Claude Code
-(`.mcp.json`, `~/.claude.json`), Cursor (`.cursor/mcp.json`) and VS Code (`.vscode/mcp.json`).
+(`.mcp.json`, and `~/.claude.json` including per-project servers), Cursor (`.cursor/mcp.json`),
+VS Code (`.vscode/mcp.json`, user `mcp.json`) and Windsurf (`mcp_config.json`). `--discover`
+looks for all of them in their usual places and in the current directory, and prefixes server
+names with the client (`cursor/github`).
+
+Configured `env` values and HTTP `headers` (an `Authorization` token, for example) are used
+when connecting, after expanding `${env:VAR}`, `${VAR}` and `${VAR:-default}` like MCP clients
+do. Values that only the client can provide, such as VS Code's `${input:...}`, stop the
+connection with a clear error rather than being sent as literal text; static checks still run.
 
 > **Warning:** to list a stdio server's tools, `mcpscan` has to start it, which runs its code on
 > your machine. It says so before doing it. Use `--static` for a configuration-only pass, or
-> run the scan in a container. See [ADR 0002](docs/adr/0002-stdio-scanning-runs-untrusted-code.md).
+> run the whole scan in a throwaway container. See
+> [ADR 0002](docs/adr/0002-stdio-scanning-runs-untrusted-code.md).
+
+Scanning servers you do not trust, in a disposable container (Linux binary from the releases):
+
+```sh
+docker run --rm -it -v "$PWD:/work:ro" -w /work node:22 sh -c '
+  curl -fsSL https://github.com/Metchee/mcpscan/releases/latest/download/mcpscan-x86_64-unknown-linux-gnu.tar.gz \
+    | tar -xz -C /usr/local/bin mcpscan &&
+  mcpscan scan --config .vscode/mcp.json'
+```
 
 ### Output and exit codes
 
@@ -126,7 +140,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: Metchee/mcpscan@v0.1.0
+      - uses: Metchee/mcpscan@v0.1.1
         with:
           config: .vscode/mcp.json
           fail-on: high
@@ -172,6 +186,8 @@ Design choices, each recorded in an [ADR](docs/adr):
   pages, server processes are killed when the scan ends, nothing panics on malformed data
   (`unsafe`, `unwrap` and `expect` are forbidden by lints; property tests feed every rule random
   and adversarial Unicode).
+- **Tested against real protocol traffic**: end-to-end tests start malicious stdio servers and an
+  in-process Streamable HTTP server that requires an `Authorization` header.
 - **Terminal-safe output**: server-supplied text is printed with control and invisible
   characters escaped as `\u{XXXX}`, so a server can neither inject escape sequences into your
   terminal nor hide text from the report itself.
