@@ -1,0 +1,22 @@
+[package]
+name = "mcpscan-cli"
+description = "Security scanner for MCP servers: tool poisoning, hidden Unicode, rug pulls, leaked secrets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "mcpscan"
+path = "src/main.rs"
+
+[dependencies]
+mcpscan-core.workspace = true
+mcpscan-report.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true
