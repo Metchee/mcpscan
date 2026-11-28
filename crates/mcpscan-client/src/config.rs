@@ -6,6 +6,9 @@
 //!   `~/.claude.json`) and Cursor (`.cursor/mcp.json`).
 //! - `{"servers": {...}}`: VS Code (`.vscode/mcp.json`).
 //!
+//! `~/.claude.json` also keeps per-project servers under
+//! `projects.<path>.mcpServers`; they are named `<project folder>/<server>`.
+//!
 //! Each entry has either a `command` (stdio) or a `url` (remote).
 
 use std::collections::BTreeMap;
@@ -45,6 +48,14 @@ struct RawFile {
     #[serde(rename = "mcpServers")]
     mcp_servers: Option<BTreeMap<String, RawServer>>,
     servers: Option<BTreeMap<String, RawServer>>,
+    /// `~/.claude.json` keeps per-project servers under `projects.<path>`.
+    projects: Option<BTreeMap<String, RawProject>>,
+}
+
+#[derive(Deserialize)]
+struct RawProject {
+    #[serde(rename = "mcpServers", default)]
+    mcp_servers: BTreeMap<String, RawServer>,
 }
 
 #[derive(Deserialize)]
@@ -82,18 +93,43 @@ pub fn parse_config(text: &str, origin: &Path) -> Result<Vec<ServerConfig>, Conf
         source,
     })?;
 
-    if raw.mcp_servers.is_none() && raw.servers.is_none() {
+    if raw.mcp_servers.is_none() && raw.servers.is_none() && raw.projects.is_none() {
         return Err(ConfigError::NoServers {
             path: origin.to_owned(),
         });
     }
 
+    // Project servers are named `<project folder>/<server>`, so two projects
+    // declaring a server with the same name stay distinct.
+    let project_servers = raw
+        .projects
+        .into_iter()
+        .flatten()
+        .flat_map(|(path, project)| {
+            let folder = project_folder(&path).to_owned();
+            project
+                .mcp_servers
+                .into_iter()
+                .map(move |(name, server)| (format!("{folder}/{name}"), name, server))
+        });
+
     raw.mcp_servers
         .into_iter()
         .flatten()
         .chain(raw.servers.into_iter().flatten())
-        .map(|(name, server)| to_server_config(name, server, origin, text))
+        .map(|(name, server)| (name.clone(), name, server))
+        .chain(project_servers)
+        .map(|(display, key, server)| to_server_config(display, &key, server, origin, text))
         .collect()
+}
+
+/// Last component of a project path, whatever the separator.
+fn project_folder(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|folder| !folder.is_empty())
+        .unwrap_or(path)
 }
 
 /// 1-based line of the `"name":` key that opens a server entry, so reports
@@ -108,8 +144,10 @@ fn line_of_entry(text: &str, name: &str) -> u32 {
     u32::try_from(line).unwrap_or(u32::MAX)
 }
 
+/// `name` is the name shown in reports; `key` is the JSON key of the entry.
 fn to_server_config(
     name: String,
+    key: &str,
     raw: RawServer,
     origin: &Path,
     text: &str,
@@ -128,7 +166,7 @@ fn to_server_config(
         }
     };
 
-    let line = line_of_entry(text, &name);
+    let line = line_of_entry(text, key);
     Ok(ServerConfig {
         name,
         source,
@@ -212,6 +250,28 @@ mod tests {
         .unwrap();
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0].name, "gh");
+    }
+
+    #[test]
+    fn reads_claude_code_project_servers() {
+        let servers = parse(
+            r#"{
+                "numStartups": 12,
+                "mcpServers": { "global": { "command": "uvx", "args": ["mcp-server-time"] } },
+                "projects": {
+                    "/home/me/app": { "allowedTools": [], "mcpServers": {
+                        "db": { "command": "npx", "args": ["db-mcp"] } } },
+                    "C:\\Users\\me\\site\\": { "mcpServers": {
+                        "db": { "type": "http", "url": "https://db.example/mcp" } } },
+                    "/home/me/empty": { "history": [] }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let names: Vec<&str> = servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["global", "app/db", "site/db"]);
+        assert_eq!(servers[1].origin.as_ref().map(|o| o.line), Some(6));
     }
 
     #[test]

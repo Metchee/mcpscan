@@ -899,7 +899,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "mcpscan-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "mcpscan-client",
@@ -911,8 +911,9 @@ dependencies = [
 
 [[package]]
 name = "mcpscan-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "http",
  "mcpscan-core",
  "rmcp",
  "serde",
@@ -923,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "mcpscan-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "regex",
@@ -935,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "mcpscan-fixture-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mcpscan-client",
  "mcpscan-core",
@@ -945,7 +946,7 @@ dependencies = [
 
 [[package]]
 name = "mcpscan-report"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mcpscan-core",
  "serde_json",

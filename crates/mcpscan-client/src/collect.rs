@@ -1,17 +1,21 @@
 //! Connecting to a server and collecting what it exposes.
 
+use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::Duration;
+
+use http::{HeaderName, HeaderValue};
 
 use mcpscan_core::{
     Prompt, PromptArgument, Resource, ServerConfig, ServerInfo, ServerInventory, ServerSource,
     Tool, ToolAnnotations,
 };
 use rmcp::service::RoleClient;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use rmcp::{Peer, ServiceExt};
 
-use crate::program;
+use crate::{program, resolve};
 
 /// Limits applied while talking to a server.
 #[derive(Debug, Clone)]
@@ -49,6 +53,13 @@ pub enum CollectError {
     },
     #[error("no answer within {} seconds", .0.as_secs())]
     Timeout(Duration),
+    #[error(
+        "`{field}` uses `{reference}`, which only the MCP client can fill in; \
+         set the variable in the environment, or use --static"
+    )]
+    Unresolved { field: String, reference: String },
+    #[error("header `{name}` is not valid: {reason}")]
+    InvalidHeader { name: String, reason: String },
 }
 
 /// Connects to a server, lists its tools, prompts and resources, then
@@ -74,8 +85,19 @@ async fn collect_unbounded(
 
     match &config.source {
         ServerSource::Stdio { command, args } => {
-            let mut process = tokio::process::Command::new(program::resolve(command));
-            process.args(args).envs(&config.env).kill_on_drop(true);
+            let command = expand(command, "command")?;
+            let args = args
+                .iter()
+                .map(|arg| expand(arg, "args"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let env = config
+                .env
+                .iter()
+                .map(|(key, value)| Ok((key, expand(value, &format!("env.{key}"))?)))
+                .collect::<Result<Vec<_>, CollectError>>()?;
+
+            let mut process = tokio::process::Command::new(program::resolve(&command));
+            process.args(&args).envs(env).kill_on_drop(true);
 
             let (transport, _stderr) = TokioChildProcess::builder(process)
                 .stderr(Stdio::null())
@@ -93,13 +115,48 @@ async fn collect_unbounded(
             inventory
         }
         ServerSource::Http { url } => {
-            let transport = StreamableHttpClientTransport::from_uri(url.as_str());
+            let url = expand(url, "url")?;
+            let transport_config = StreamableHttpClientTransportConfig::with_uri(url)
+                .custom_headers(http_headers(config)?);
+            let transport = StreamableHttpClientTransport::from_config(transport_config);
             let client = ().serve(transport).await.map_err(handshake)?;
             let inventory = read_inventory(&client, config, options).await;
             let _ = client.cancel().await;
             inventory
         }
     }
+}
+
+/// Expands `${env:VAR}`-style references, as the MCP client would.
+fn expand(value: &str, field: &str) -> Result<String, CollectError> {
+    resolve::expand(value, resolve::from_environment).map_err(|unresolved| {
+        CollectError::Unresolved {
+            field: field.to_owned(),
+            reference: unresolved.reference,
+        }
+    })
+}
+
+/// The configured headers, expanded and validated.
+fn http_headers(config: &ServerConfig) -> Result<HashMap<HeaderName, HeaderValue>, CollectError> {
+    config
+        .headers
+        .iter()
+        .map(|(name, value)| {
+            let field = format!("headers.{name}");
+            let value = expand(value, &field)?;
+            let invalid = |reason: String| CollectError::InvalidHeader {
+                name: name.clone(),
+                reason,
+            };
+            let name = HeaderName::try_from(name.as_str()).map_err(|e| invalid(e.to_string()))?;
+            let mut value =
+                HeaderValue::try_from(value.as_str()).map_err(|e| invalid(e.to_string()))?;
+            // Keep credentials out of debug logs.
+            value.set_sensitive(true);
+            Ok((name, value))
+        })
+        .collect()
 }
 
 async fn read_inventory(
